@@ -64,4 +64,4 @@ for policy in aes256sha256rsapss basic256sha256 aes128sha256rsaoaep; do
   done
 done
 expect 0 - endpoints "$url"
-[ "$failed" = 0 ] && echo "interop with asyncua: all as expected" || { echo "interop with asyncua: FAILED"; exit 1; }
+[ "$failed" = 0 ] && echo "interop with asyncua: all as expected" || { echo "interop with asyncua: FAILED"; echo "--- the plant's log"; cat "$work/log"; exit 1; }
