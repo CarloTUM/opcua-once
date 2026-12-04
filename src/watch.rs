@@ -30,7 +30,7 @@ const OPERATORS: [&str; 5] = ["equals", "above", "below", "min", "max"];
 /// holds operators, all of which must hold: `{"equals": v}`, `{"above": n}`, `{"below": n}`, `{"min": n}` (at least),
 /// `{"max": n}` (at most), e.g. `{"min": 30, "below": 60}`. `null` and `{}` are fulfilled by anything. The four
 /// comparisons hold for numbers only.
-pub fn matches(condition: &Value, seen: &Value) -> bool {
+pub fn holds(condition: &Value, seen: &Value) -> bool {
     match condition {
         Value::Null => true,
         Value::Object(m) => m.iter().all(|(k, v)| match (k.as_str(), order(seen, v)) {
@@ -69,7 +69,7 @@ pub(crate) struct Watch<'a> {
 impl<'a> Watch<'a> {
     pub fn new(condition: &'a Value, edge: bool) -> Result<Watch<'a>, Error> {
         valid(condition)?;
-        if edge && matches(condition, &Value::Null) && matches(condition, &Value::Bool(true)) {
+        if edge && holds(condition, &Value::Null) && holds(condition, &Value::Bool(true)) {
             return Err(Error::new("edge needs a condition: a wait for anything has no change to wait for"));
         }
         Ok(Watch { condition, armed: !edge })
@@ -77,7 +77,7 @@ impl<'a> Watch<'a> {
 
     /// Does this observation end the wait?
     pub fn sees(&mut self, observed: &Value) -> bool {
-        let holds = matches(self.condition, observed);
+        let holds = holds(self.condition, observed);
         if !holds {
             self.armed = true;
         }
@@ -92,24 +92,24 @@ mod tests {
 
     #[test]
     fn a_plain_value_is_fulfilled_by_the_same_value() {
-        assert!(matches(&json!(true), &json!(true)) && !matches(&json!(true), &json!(false)));
-        assert!(matches(&json!(5), &json!(5.0)) && matches(&json!(5.0), &json!(5)), "5 and 5.0 are the same reading");
-        assert!(matches(&json!("auto"), &json!("auto")) && !matches(&json!("auto"), &json!("manual")));
-        assert!(matches(&json!([1, 2]), &json!([1.0, 2.0])) && !matches(&json!([1, 2]), &json!([1, 2, 3])));
-        assert!(!matches(&json!(1), &json!(true)) && !matches(&json!("5"), &json!(5)), "kinds are not converted");
-        assert!(matches(&Value::Null, &json!(7)) && matches(&json!({}), &json!("x")), "no condition: anything");
+        assert!(holds(&json!(true), &json!(true)) && !holds(&json!(true), &json!(false)));
+        assert!(holds(&json!(5), &json!(5.0)) && holds(&json!(5.0), &json!(5)), "5 and 5.0 are the same reading");
+        assert!(holds(&json!("auto"), &json!("auto")) && !holds(&json!("auto"), &json!("manual")));
+        assert!(holds(&json!([1, 2]), &json!([1.0, 2.0])) && !holds(&json!([1, 2]), &json!([1, 2, 3])));
+        assert!(!holds(&json!(1), &json!(true)) && !holds(&json!("5"), &json!(5)), "kinds are not converted");
+        assert!(holds(&Value::Null, &json!(7)) && holds(&json!({}), &json!("x")), "no condition: anything");
     }
 
     #[test]
     fn operators_compare_numbers_and_must_all_hold() {
-        assert!(matches(&json!({"above": 5}), &json!(5.1)) && !matches(&json!({"above": 5}), &json!(5)));
-        assert!(matches(&json!({"below": 5}), &json!(4)) && !matches(&json!({"below": 5}), &json!(5)));
-        assert!(matches(&json!({"min": 5}), &json!(5)) && !matches(&json!({"min": 5}), &json!(4.99)));
-        assert!(matches(&json!({"max": 5}), &json!(5)) && !matches(&json!({"max": 5}), &json!(6)));
-        assert!(matches(&json!({"min": 30, "below": 60}), &json!(45)) && !matches(&json!({"min": 30, "below": 60}), &json!(60)));
-        assert!(matches(&json!({"equals": "auto"}), &json!("auto")) && matches(&json!({"equals": [1, 2]}), &json!([1, 2])));
+        assert!(holds(&json!({"above": 5}), &json!(5.1)) && !holds(&json!({"above": 5}), &json!(5)));
+        assert!(holds(&json!({"below": 5}), &json!(4)) && !holds(&json!({"below": 5}), &json!(5)));
+        assert!(holds(&json!({"min": 5}), &json!(5)) && !holds(&json!({"min": 5}), &json!(4.99)));
+        assert!(holds(&json!({"max": 5}), &json!(5)) && !holds(&json!({"max": 5}), &json!(6)));
+        assert!(holds(&json!({"min": 30, "below": 60}), &json!(45)) && !holds(&json!({"min": 30, "below": 60}), &json!(60)));
+        assert!(holds(&json!({"equals": "auto"}), &json!("auto")) && holds(&json!({"equals": [1, 2]}), &json!([1, 2])));
         for seen in [json!("7"), json!(true), Value::Null, json!([7])] {
-            assert!(!matches(&json!({"above": 5}), &seen), "{seen} is no number");
+            assert!(!holds(&json!({"above": 5}), &seen), "{seen} is no number");
         }
     }
 
@@ -118,8 +118,8 @@ mod tests {
     fn whole_numbers_are_compared_exactly() {
         let (a, b) = (json!(900000000000000001i64), json!(900000000000000002i64));
         assert_eq!(a.as_f64(), b.as_f64(), "the premise: as f64 they are one number");
-        assert!(!matches(&a, &b) && matches(&a, &a));
-        assert!(matches(&json!({"above": a}), &b) && !matches(&json!({"above": b}), &a));
+        assert!(!holds(&a, &b) && holds(&a, &a));
+        assert!(holds(&json!({"above": a}), &b) && !holds(&json!({"above": b}), &a));
     }
 
     #[test]

@@ -45,7 +45,7 @@ pub use outcome::{certainly_not_done, Error, Outcome};
 pub use pki::{about, certificate, default_pki, trust};
 pub use security::{Mode, Security};
 pub use value::{from_json, to_json};
-pub use watch::matches;
+pub use watch::holds;
 
 use opcua::client::{Client, ClientBuilder, Session};
 use opcua::crypto::CertificateStore;
@@ -94,7 +94,7 @@ impl Default for Options {
 /// When a wait ends.
 #[derive(Debug, Clone)]
 pub struct Wait {
-    /// The condition, see [`matches`]: a value (`true`, `5`, `"auto"`) or operators (`{"min": 30}`).
+    /// The condition, see [`holds`]: a value (`true`, `5`, `"auto"`) or operators (`{"min": 30}`).
     pub until: Value,
     /// How often the node is read (500 ms by default, at least 10 ms).
     pub every: Duration,

@@ -155,7 +155,7 @@ async fn set(plc: &str) -> Result<(), opcua_once::Error> {
 ```
 
 `Options` holds security, mode, login, PKI directory, timeout and where warnings go. `certainly_not_done(status)`,
-`to_json`, `from_json` and `matches` are public on their own.
+`to_json`, `from_json` and `holds` (the condition of a wait) are public on their own.
 
 ## What it is not
 
