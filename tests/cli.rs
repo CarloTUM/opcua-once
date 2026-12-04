@@ -176,3 +176,54 @@ async fn the_certificate_is_shown_and_renewed() {
     assert!(code(&renewed) == 0 && thumbprint(&renewed) != thumbprint(&first) && pki.join("own/cert.der.old").exists(), "{}", stdout(&renewed));
     let _ = std::fs::remove_dir_all(&pki);
 }
+
+/// `opcua-once mcp` on real pipes: standard output carries the protocol and nothing else, and the server ends with its
+/// input after it answered what it was asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_is_served_on_standard_input_and_output() {
+    use std::io::Write;
+    let plant = support::start().await;
+    let (url, count, speed) = (plant.url.clone(), plant.node("Count"), plant.node("Speed"));
+    let out = tokio::task::spawn_blocking(move || {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_opcua-once"))
+            .args(["mcp", &url, "--allow-write", &count, "--security", "none"])
+            .env("OPCUA_ONCE_PKI", support::client_pki())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for message in [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test", "version": "0" } } }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "write", "arguments": { "node": count, "value": 11 } } }),
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "write", "arguments": { "node": speed, "value": 99 } } }),
+        ] {
+            writeln!(stdin, "{message}").unwrap();
+        }
+        drop(stdin);
+        child.wait_with_output().unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let mut answers: Vec<Value> = stdout(&out).lines().map(|l| serde_json::from_str(l).unwrap_or_else(|_| panic!("standard output carries only the protocol: {l:?}"))).collect();
+    answers.sort_by_key(|a| a["id"].as_u64());
+    assert_eq!(answers.len(), 4, "the notification gets no answer: {answers:?}");
+    assert_eq!(answers[0]["result"]["serverInfo"]["name"], "opcua-once");
+    assert_eq!(answers[1]["result"]["tools"].as_array().unwrap().len(), 4, "read, browse, wait, write");
+    assert_eq!(answers[2]["result"]["structuredContent"], json!({ "outcome": "done", "value": 11 }));
+    assert_eq!((&answers[3]["result"]["isError"], &answers[3]["result"]["structuredContent"]["outcome"]), (&json!(true), &json!("not_done")));
+    assert_eq!((plant.value("Count"), plant.value("Speed")), (Variant::Int16(11), Variant::Double(12.5)));
+    assert!(stderr(&out).contains("it may read, write") && stderr(&out).contains("call nothing") && stderr(&out).contains("without security"), "{}", stderr(&out));
+
+    // browse on the command line, and what `mcp` refuses when it is started
+    let (_, top) = result(&tool(&["browse", &plant.url, "--security", "none"], &[]).await);
+    assert!(top.as_array().unwrap().contains(&json!({ "node": plant.line(), "name": "Line1", "class": "object" })), "{top}");
+    let (_, line) = result(&tool(&["browse", &plant.url, &plant.line(), "--security", "none"], &[]).await);
+    assert_eq!(line.as_array().unwrap().len(), 11);
+    let out = tool(&["mcp", &plant.url, "--allow-write", "Line1.Count"], &[]).await;
+    assert!(code(&out) == 1 && stdout(&out).is_empty() && stderr(&out).contains("not a NodeId"), "{}", stderr(&out));
+}

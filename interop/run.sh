@@ -1,5 +1,5 @@
 #!/bin/bash
-# opcua-once against an OPC UA server from another code base: asyncua (Python). Not part of `cargo test`: it needs uv
+# opcua-once, its command line and its MCP server, against an OPC UA server from another code base: asyncua (Python). Not part of `cargo test`: it needs uv
 # and, for the first run, the network. Python 3.12: asyncua 1.1.5 does not run on 3.14. Usage: interop/run.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -64,4 +64,33 @@ for policy in aes256sha256rsapss basic256sha256 aes128sha256rsaoaep; do
   done
 done
 expect 0 - endpoints "$url"
+# what is below a node
+has() { case "$2" in *"$3"*) echo "ok: $1 has $3";; *) echo "FAILED: $1 lacks $3"; echo "  $2"; failed=1;; esac; }
+has "browse" "$("$tool" browse "$url" --security none 2>/dev/null)" "{\"class\":\"object\",\"name\":\"Line1\",\"node\":\"ns=$ns;s=Line1\"}"
+below=$("$tool" browse "$url" "ns=$ns;s=Line1" --security none 2>/dev/null)
+has "browse Line1" "$below" "{\"class\":\"variable\",\"name\":\"Speed\",\"node\":\"$(node Speed)\"}"
+has "browse Line1" "$below" "{\"class\":\"method\",\"name\":\"Move\",\"node\":\"$(node Move)\"}"
+expect 1 "" browse "$url" "ns=$ns;s=Line1.Nowhere" --security none
+# an agent, over the Model Context Protocol on standard input and output, secured
+call() { echo "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":$3}}"; }
+agent=$({
+  echo '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"interop","version":"0"}}}'
+  echo '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+  call 2 read "{\"node\":\"$(node Mode)\"}"
+  call 3 write "{\"node\":\"$(node Count)\",\"value\":12}"
+  call 4 write "{\"node\":\"$(node Count)\",\"value\":70000}"
+  call 5 write "{\"node\":\"$(node Level)\",\"value\":0.75}"
+  call 6 call "{\"object\":\"ns=$ns;s=Line1\",\"method\":\"$(node Add)\",\"inputs\":[3,4]}"
+  call 7 browse "{\"node\":\"ns=$ns;s=Line1\"}"
+} | "$tool" mcp "$url" --allow-write "$(node Count)" --allow-call "$(node Add)" 2>"$work/err") || { echo "FAILED: opcua-once mcp"; sed 's/^/  /' "$work/err"; failed=1; }
+answer() { echo "$agent" | grep "\"id\":$1[,}]" || true; }
+has "mcp initialize" "$(answer 1)" '"protocolVersion":"2025-06-18"'
+has "mcp read" "$(answer 2)" '"structuredContent":{"outcome":"done","value":"manual"}'
+has "mcp write" "$(answer 3)" '"structuredContent":{"outcome":"done","value":12}'
+has "mcp write, out of range" "$(answer 4)" '"outcome":"not_done"'
+has "mcp write, not allowed" "$(answer 5)" 'may not be written'
+has "mcp call" "$(answer 6)" '"structuredContent":{"outcome":"done","value":7}'
+has "mcp browse" "$(answer 7)" "\"node\":\"$(node Speed)\""
+expect 0 12 read "$url" "$(node Count)"
+expect 0 0.25 read "$url" "$(node Level)"
 [ "$failed" = 0 ] && echo "interop with asyncua: all as expected" || { echo "interop with asyncua: FAILED"; echo "--- the plant's log"; cat "$work/log"; exit 1; }

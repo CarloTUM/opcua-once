@@ -96,8 +96,23 @@ enum Command {
         #[arg(allow_negative_numbers = true)]
         inputs: Vec<String>,
     },
+    /// List what is below a node (the Objects folder when no node is given)
+    Browse { url: String, node: Option<String> },
     /// List the endpoints a server offers; nothing is read or written
     Endpoints { url: String },
+    /// Serve one OPC UA server to an AI agent: a Model Context Protocol server on standard input and output
+    ///
+    /// The agent reads, browses and waits. It writes only the nodes given with --allow-write and calls only the
+    /// methods given with --allow-call.
+    Mcp {
+        url: String,
+        /// A node the agent may write; repeat it for every node
+        #[arg(long, value_name = "NODE")]
+        allow_write: Vec<String>,
+        /// A method the agent may call; repeat it for every method
+        #[arg(long, value_name = "METHOD")]
+        allow_call: Vec<String>,
+    },
     /// Show this client's certificate (made when there is none), or make a new one with `renew`
     Cert {
         #[arg(value_parser = ["renew"])]
@@ -155,6 +170,20 @@ async fn run(cli: Cli) -> Result<Option<Value>, Error> {
             opcua_once::run(&url, &node, Op::Wait(wait), &o).await?
         }
         Command::Call { url, object, method, inputs } => opcua_once::run(&url, &method, Op::Call { object, inputs: inputs.iter().map(|i| value(i)).collect() }, &o).await?,
+        Command::Browse { url, node } => opcua_once::browse(&url, node.as_deref().unwrap_or(opcua_once::OBJECTS), &o).await?,
+        Command::Mcp { url, allow_write, allow_call } => {
+            let mut server = opcua_once::mcp::Server::new(&url, o)?;
+            for node in &allow_write {
+                server = server.allow_write(node)?;
+            }
+            for method in &allow_call {
+                server = server.allow_call(method)?;
+            }
+            let may = |what: &str, list: &[String]| if list.is_empty() { format!("{what} nothing") } else { format!("{what} {}", list.join(", ")) };
+            eprintln!("opcua-once: serving {url} to an agent on standard input and output; it may read, {} and {}", may("write", &allow_write), may("call", &allow_call));
+            server.serve(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await.map_err(|e| Error::not_done(format!("standard input: {e}")))?;
+            return Ok(None);
+        }
         Command::Endpoints { url } => {
             Value::Array(opcua_once::endpoints(&url, &o).await?.into_iter().map(|e| json!({ "security": e.security, "mode": e.mode, "url": e.url, "users": e.users, "taken_by_default": e.taken_by_default })).collect())
         }

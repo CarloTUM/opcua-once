@@ -4,7 +4,8 @@ One OPC UA operation per call: read a node, write it, wait until it holds a valu
 the connection is secured without configuration, and when a write or a call fails you are told whether it may have
 happened.
 
-A command line tool and a Rust library, built on [async-opcua](https://github.com/FreeOpcUa/async-opcua).
+A command line tool, a Rust library and a [Model Context Protocol server](#for-ai-agents-mcp) for AI agents, built on
+[async-opcua](https://github.com/FreeOpcUa/async-opcua).
 
 ```console
 $ opcua-once read opc.tcp://plc:4840 'ns=2;s=Line1.Speed'
@@ -55,7 +56,9 @@ opcua-once read      <URL> <NODE>
 opcua-once write     <URL> <NODE> <VALUE>
 opcua-once wait      <URL> <NODE> --until <CONDITION> [--every <MS>] [--edge] [--within <SECONDS>]
 opcua-once call      <URL> <OBJECT> <METHOD> [INPUTS]...
+opcua-once browse    <URL> [NODE]
 opcua-once endpoints <URL>
+opcua-once mcp       <URL> [--allow-write <NODE>]... [--allow-call <METHOD>]...
 opcua-once cert      [renew]
 opcua-once trust     <THUMBPRINT>
 
@@ -77,6 +80,9 @@ booleans, text, lists; a DateTime as RFC 3339 text, a ByteString as a list of by
 **Conditions** of a wait are a value (`--until true`, `--until 5`, `--until auto`) or operators, all of which must
 hold: `'{"min": 30}'`, `'{"above": 5, "below": 9}'`, `'{"equals": "auto"}'`. With `--edge` the wait is for the change:
 the condition must first not hold, then hold. Without `--within` a wait has no end of its own.
+
+**Browse** lists what is below a node, as `{"node": …, "name": …, "class": "object" | "variable" | "method"}`; without
+a node it starts at the Objects folder.
 
 ### The first secured connection
 
@@ -101,6 +107,53 @@ The PKI directory is `$OPCUA_ONCE_PKI`, else `~/.local/share/opcua-once/pki` (`%
 `own/cert.der` and `private/private.pem` are the client's, `trusted/` holds the servers' certificates it trusts,
 `rejected/` the ones it met and did not trust. A certificate from the plant's PKI is used as it is: put it and its key
 in place of the two files.
+
+## For AI agents (MCP)
+
+`opcua-once mcp <URL>` is a [Model Context Protocol](https://modelcontextprotocol.io) server on standard input and
+output: an agent gets one OPC UA server as tools.
+
+```json
+{
+  "mcpServers": {
+    "line1": {
+      "command": "opcua-once",
+      "args": ["mcp", "opc.tcp://plc:4840", "--allow-write", "ns=2;s=Line1.Setpoint", "--allow-call", "ns=2;s=Line1.Reset"]
+    }
+  }
+}
+```
+
+| tool | does | offered |
+|---|---|---|
+| `read` | the value of a node | always |
+| `browse` | what is below a node | always |
+| `wait` | reads until a condition holds, at most an hour | always |
+| `write` | writes a value, as the type the node has | with `--allow-write` |
+| `call` | calls a method | with `--allow-call` |
+
+Two things are different from handing an agent a general OPC UA client.
+
+**The agent changes only what you named.** Without `--allow-write` and `--allow-call` the server reads and nothing
+else. A write to any other node is refused in the server before a connection is opened; no wording of a tool call
+gets past a list that is given where the server is started.
+
+**The agent is told whether it happened.** An agent that gets an error tries again; for a method call that is the
+accident. Every answer carries an outcome the agent can act on:
+
+```json
+{"outcome": "done", "value": 42}
+{"outcome": "not_done", "may_retry": true, "status": "BadTypeMismatch", "message": "…", "advice": "Nothing was changed. …"}
+{"outcome": "unknown", "may_retry": false, "status": "BadDeviceFailure", "message": "…", "advice": "… Do not send it again: that may do it twice. Read what it would have changed to find out, or ask a person."}
+```
+
+Writes and calls are done one after the other in the order the agent sent them, and are not cancelled once they left.
+Reads, browses and waits run beside each other and can be cancelled.
+
+The connection to the plant is the one described above: secured unless `--security none` is written out, the server's
+certificate trusted with `opcua-once trust` beforehand, a login from `$OPCUA_ONCE_PASSWORD`. One process serves one
+OPC UA server. The allow-list bounds what the agent can do; what it does within it is still the agent's, so allow a
+node only if a wrong value on it is something the plant survives.
 
 ## "Not done" and "unknown", exactly
 
@@ -155,7 +208,8 @@ async fn set(plc: &str) -> Result<(), opcua_once::Error> {
 ```
 
 `Options` holds security, mode, login, PKI directory, timeout and where warnings go. `certainly_not_done(status)`,
-`to_json`, `from_json` and `holds` (the condition of a wait) are public on their own.
+`to_json`, `from_json` and `holds` (the condition of a wait) are public on their own. `mcp::Server` is the MCP server,
+to put behind a transport of your own: `handle` answers one message, `serve` runs on any reader and writer.
 
 ## What it is not
 
@@ -171,9 +225,14 @@ async fn set(plc: &str) -> Result<(), opcua_once::Error> {
 
 - `cargo test`: the server of async-opcua in the same process. Every policy in both modes, with a relay that checks
   what an eavesdropper can read; the trust list; passwords; expiry of the client's certificate; every operation; the
-  outcome of failures, including silence after a write left; the command line and its exit codes.
+  outcome of failures, including silence after a write left; the command line and its exit codes; the MCP server:
+  what an agent is offered, the allow-list, the three outcomes, the order of writes, cancelling, and the protocol on
+  pipes.
 - `interop/run.sh`: [asyncua](https://github.com/FreeOpcUa/opcua-asyncio) (Python), a server from another code base:
-  the four operations, the refusals, and every policy in both modes.
+  the operations, the refusals, every policy in both modes, and an agent's session over MCP.
+
+The MCP server speaks the protocol's revisions 2024-11-05 to 2025-11-25 over stdio. It is tested with messages
+written by this project, not yet with a client from another code base.
 
 It has not been run against a hardware PLC by this project. Reports are welcome.
 
@@ -186,3 +245,5 @@ many decryptions with the client's key over the network.
 ## License
 
 MIT or Apache-2.0, at your option. async-opcua is licensed under MPL-2.0.
+
+This project is not affiliated with the OPC Foundation, and it is not a certified OPC UA product.

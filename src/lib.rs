@@ -1,5 +1,6 @@
 //! One OPC UA operation per call: read a node, write it, wait until it holds a value, call a method. JSON in and out,
-//! one session per operation, on [async-opcua](https://crates.io/crates/async-opcua).
+//! one session per operation, on [async-opcua](https://crates.io/crates/async-opcua). [`mcp`] offers the same to an
+//! AI agent, as a Model Context Protocol server.
 //!
 //! ```no_run
 //! # async fn demo() -> Result<(), opcua_once::Error> {
@@ -34,6 +35,7 @@
 //!
 //! A value is written as the type the node has (its current value, else its DataType attribute), a method's inputs as
 //! the types its InputArguments declare: see [`from_json`]. What is read arrives as JSON: see [`to_json`].
+pub mod mcp;
 mod outcome;
 mod pki;
 mod security;
@@ -49,7 +51,10 @@ pub use watch::holds;
 
 use opcua::client::{Client, ClientBuilder, Session};
 use opcua::crypto::CertificateStore;
-use opcua::types::{Argument, AttributeId, BrowsePath, DataValue, NodeId, NumericRange, QualifiedName, ReadValueId, ReferenceTypeId, RelativePath, RelativePathElement, TimestampsToReturn, WriteValue};
+use opcua::types::{
+    Argument, AttributeId, BrowseDescription, BrowseDirection, BrowsePath, BrowseResultMaskFlags, DataValue, NodeId, NumericRange, QualifiedName, ReadValueId, ReferenceTypeId, RelativePath, RelativePathElement,
+    TimestampsToReturn, WriteValue,
+};
 use outcome::Flight;
 use serde_json::Value;
 use std::{path::PathBuf, str::FromStr, time::Duration};
@@ -122,6 +127,9 @@ pub enum Op {
     /// The node is a method: call it on `object` with these inputs, each sent as the type the method declares. The
     /// result is the output: null when there is none, a list when there are several.
     Call { object: String, inputs: Vec<Value> },
+    /// What is below the node: a list of `{"node": NodeId, "name": browse name, "class": "object" | "variable" |
+    /// "method" | …}`, one for every hierarchical reference that leads away from it.
+    Browse,
 }
 
 /// An endpoint a server offers, as [`endpoints`] lists it.
@@ -178,6 +186,12 @@ impl Address {
         Ok(Address { host: host.to_string(), url: format!("opc.tcp://{bracketed}:{port}/{path}") })
     }
 }
+
+/// The NodeId of the folder every server keeps its objects in: where a [`browse`] starts.
+pub const OBJECTS: &str = "i=85";
+
+/// More references than this below one node are an error, not a list cut short.
+const MOST: usize = 10_000;
 
 fn node_id(text: &str, what: &str) -> Result<NodeId, Error> {
     NodeId::from_str(text).map_err(|_| Error::new(format!("'{text}' is not a NodeId for {what} (ns=<n>;s=<text> or ns=<n>;i=<number>, e.g. ns=2;s=Line1.Speed)")))
@@ -345,6 +359,48 @@ impl Link<'_> {
         })
     }
 
+    async fn browse(&self, node: &NodeId) -> Result<Value, Error> {
+        let what = format!("browse {node}");
+        let below = BrowseDescription {
+            node_id: node.clone(),
+            browse_direction: BrowseDirection::Forward,
+            reference_type_id: ReferenceTypeId::HierarchicalReferences.into(),
+            include_subtypes: true,
+            node_class_mask: 0,
+            result_mask: (BrowseResultMaskFlags::NodeClass | BrowseResultMaskFlags::BrowseName).bits(),
+        };
+        let mut got = tokio::time::timeout(self.io, self.session.browse(&[below], 0, None)).await.map_err(|_| Error::failed(&what, "no answer"))?.map_err(|e| Error::failed(&what, &e).with(e.status()))?;
+        let mut list = Vec::new();
+        loop {
+            let Some(page) = got.pop() else { return Err(Error::failed(&what, "the server answered without a result")) };
+            if !page.status_code.is_good() {
+                return Err(Error::failed(&what, page.status_code).with(page.status_code));
+            }
+            for r in page.references.unwrap_or_default() {
+                let class = format!("{:?}", r.node_class).to_ascii_lowercase();
+                // a node of another server has no NodeId here: it is named as the server names it
+                let id = if r.node_id.server_index == 0 && r.node_id.namespace_uri.is_empty() { r.node_id.node_id.to_string() } else { r.node_id.to_string() };
+                list.push(serde_json::json!({ "node": id, "name": r.browse_name.name.as_ref(), "class": class }));
+            }
+            if page.continuation_point.is_null_or_empty() {
+                // some servers answer a node that is not there with an empty list: nothing below it is only true of a node
+                if list.is_empty() {
+                    if let Some(status) = self.attributes(node, &[AttributeId::NodeClass]).await?.remove(0).status.filter(|s| s.is_bad()) {
+                        return Err(Error::failed(&what, status).with(status));
+                    }
+                }
+                return Ok(Value::Array(list));
+            }
+            let more = list.len() <= MOST;
+            // without `more` this only gives the server its continuation point back
+            let next = tokio::time::timeout(self.io, self.session.browse_next(!more, &[page.continuation_point])).await;
+            if !more {
+                return Err(Error::failed(&what, format!("more than {MOST} nodes below it")));
+            }
+            got = next.map_err(|_| Error::failed(&what, "no answer"))?.map_err(|e| Error::failed(&what, &e).with(e.status()))?;
+        }
+    }
+
     async fn wait(&self, node: &NodeId, w: &Wait, mut watch: watch::Watch<'_>) -> Result<Value, Error> {
         let poll = async {
             loop {
@@ -419,6 +475,7 @@ async fn attempt(url: &str, node: &str, op: &Op, o: &Options, flight: &Flight) -
             (Op::Write(v), ..) => link.write(&node, v).await.map(|_| v.clone()),
             (Op::Wait(w), _, Some(watch)) => link.wait(&node, w, watch).await,
             (Op::Call { inputs, .. }, Some(object), _) => link.call(object, &node, inputs).await,
+            (Op::Browse, ..) => link.browse(&node).await,
             _ => unreachable!("a wait has its watch and a call its object"),
         };
         let _ = tokio::time::timeout(Duration::from_secs(2), session.disconnect()).await;
@@ -455,6 +512,11 @@ pub async fn wait(url: &str, node: &str, wait: Wait, o: &Options) -> Result<Valu
 /// Call `method` on `object`. See [`run`].
 pub async fn call(url: &str, object: &str, method: &str, inputs: &[Value], o: &Options) -> Result<Value, Error> {
     run(url, method, Op::Call { object: object.to_string(), inputs: inputs.to_vec() }, o).await
+}
+
+/// What is below `node`; [`OBJECTS`] is where every server starts. See [`run`] and [`Op::Browse`].
+pub async fn browse(url: &str, node: &str, o: &Options) -> Result<Value, Error> {
+    run(url, node, Op::Browse, o).await
 }
 
 #[cfg(test)]

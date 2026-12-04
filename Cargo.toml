@@ -2,18 +2,18 @@
 name = "opcua-once"
 version = "0.1.0"
 edition = "2021"
-description = "One OPC UA operation per call (read, write, wait, call): JSON in and out, secure by default, and an answer to whether it happened"
+description = "One OPC UA operation per call (read, write, wait, call, browse) for scripts and, as an MCP server, for AI agents: secure by default, and an answer to whether it happened"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/CarloTUM/opcua-once"
 readme = "README.md"
-keywords = ["opcua", "opc-ua", "plc", "automation", "cli"]
+keywords = ["opcua", "opc-ua", "plc", "mcp", "cli"]
 categories = ["command-line-utilities", "network-programming"]
 exclude = [".github/"]
 
 [features]
 default = ["cli"]
 # the command line tool; a program that only uses the library builds with `default-features = false`
-cli = ["dep:clap", "tokio/rt-multi-thread"]
+cli = ["dep:clap", "tokio/rt-multi-thread", "tokio/io-std"]
 
 [[bin]]
 name = "opcua-once"
@@ -25,7 +25,7 @@ async-opcua = { version = "0.19", default-features = false, features = ["client"
 # already inside async-opcua: reads the application URI out of the client's certificate
 x509-cert = { version = "0.2", default-features = false }
 serde_json = "1"
-tokio = { version = "1", features = ["time", "macros", "rt"] }
+tokio = { version = "1", features = ["time", "macros", "rt", "sync", "io-util"] }
 clap = { version = "4", features = ["derive", "env"], optional = true }
 
 [dev-dependencies]
