@@ -1,6 +1,6 @@
 #!/bin/bash
 # opcua-once against an OPC UA server from another code base: asyncua (Python). Not part of `cargo test`: it needs uv
-# and, for the first run, the network. Usage: interop/run.sh
+# and, for the first run, the network. Python 3.12: asyncua 1.1.5 does not run on 3.14. Usage: interop/run.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 cd "$here/.."
@@ -11,7 +11,7 @@ work=$(mktemp -d)
 cleanup() { kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"; }
 trap cleanup EXIT
 mkdir "$work/plant"
-uv run -q --no-project --with 'asyncua==1.1.5' python "$here/plant.py" "$port" "$work/plant" >"$work/log" 2>&1 &
+uv run -q --no-project --python 3.12 --with 'asyncua==1.1.5' python "$here/plant.py" "$port" "$work/plant" >"$work/log" 2>&1 &
 for _ in $(seq 1 120); do grep -q '^ready' "$work/log" && break; sleep 0.5; done
 grep -q '^ready' "$work/log" || { echo "the plant did not start"; cat "$work/log"; exit 1; }
 ns=$(sed -n 's/^ready ns=//p' "$work/log")
